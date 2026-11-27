@@ -15,8 +15,12 @@ class Runtime
     /** @var resource|\FTP\Connection|null */
     public $ftp = null;
     public ?\mysqli $db = null;
+    /** Same-machine mode: no SSH, local filesystem + shell. */
+    public bool $local = false;
     public array $log = [];
     public bool $ok = true;
+    /** When set, each log line is also streamed to JobStore for live UI. */
+    public string $jobId = '';
 
     public function log(string $level, string $message, array $extra = []): void
     {
@@ -27,6 +31,17 @@ class Runtime
         $this->log[] = $row;
         if ($level === 'error') {
             $this->ok = false;
+        }
+        if ($this->jobId !== '') {
+            if (!class_exists(JobStore::class, false)) {
+                $jobStore = __DIR__ . '/JobStore.php';
+                if (is_file($jobStore)) {
+                    require_once $jobStore;
+                }
+            }
+            if (class_exists(JobStore::class, false)) {
+                JobStore::append($this->jobId, $level, $message);
+            }
         }
     }
 

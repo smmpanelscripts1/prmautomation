@@ -290,8 +290,79 @@
       .pa-layout { grid-template-columns: 1fr; }
       .pa-side { max-height: 260px; position: static; }
     }
+    .pa-top-tabs {
+      display: flex; gap: 0; border-bottom: 1px solid #d5d5d5; background: #f3f3f3;
+    }
+    .pa-top-tab {
+      height: 32px; padding: 0 14px; border: 0; border-right: 1px solid #d5d5d5;
+      background: transparent; color: #444; font-weight: 650; cursor: pointer;
+    }
+    .pa-top-tab:hover { background: #e9e9e9; }
+    .pa-top-tab.is-active { background: #fff; color: #1d3f5c; box-shadow: inset 0 -2px 0 #235a81; }
+    .pa-tab-panel { background: #fff; }
+    .pa-run-wrap { padding: 14px 16px 18px; max-width: 760px; }
+    .pa-run-wrap h2 { margin: 0 0 6px; font-size: 16px; color: #1d3f5c; }
+    .pa-run-lead { margin: 0 0 14px; color: #666; font-size: 12px; }
+    .pa-run-field { margin-bottom: 10px; }
+    .pa-run-field label {
+      display: block; margin: 0 0 3px; font-weight: 700; color: #333; font-size: 12px;
+    }
+    .pa-run-field .pa-req { color: #a32020; font-weight: 700; }
+    .pa-run-field input, .pa-run-field select {
+      width: 100%; max-width: 420px; height: 28px; padding: 2px 8px;
+      border: 1px solid #c5c5c5; border-radius: 1px; background: #fff; color: #222;
+      box-shadow: inset 0 1px 1px rgba(0,0,0,.05);
+    }
+    .pa-run-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    .pa-run-meta { margin: 0 0 12px; color: #666; font-size: 12px; }
+    .pa-run-empty { color: #666; padding: 8px 0; }
+    #pa-run-log { margin-top: 14px; }
+    .pa-host-box {
+      margin: 0 0 14px; padding: 10px 12px; border: 1px solid #d7dee4; background: #f4f8fb;
+    }
+    .pa-host-box.is-ready { border-color: #b2d87a; background: #f3ffe6; }
+    .pa-host-box.is-warn { border-color: #e3c27a; background: #fff8e8; }
+    .pa-host-title { margin: 0 0 4px; font-weight: 700; color: #1d3f5c; font-size: 12px; }
+    .pa-host-meta { margin: 0 0 8px; color: #555; font-size: 12px; }
+    .pa-host-fields { display: none; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .pa-host-fields.is-open { display: grid; }
+    .pa-host-fields .pa-run-field { margin: 0; }
+    .pa-host-fields .pa-run-field input { max-width: none; }
+    @media (max-width: 640px) { .pa-host-fields { grid-template-columns: 1fr; } }
   </style>
 
+  <div class="pa-top-tabs">
+    <button type="button" class="pa-top-tab is-active" data-pa-tab="run">Çalıştır</button>
+    <button type="button" class="pa-top-tab" data-pa-tab="builder">Script Builder</button>
+  </div>
+
+  <div id="pa-tab-run" class="pa-tab-panel">
+    <div class="pa-run-wrap">
+      <h2>Script çalıştır</h2>
+      <p class="pa-run-lead">Kurulum bu makinede (local) yapılır. Script seç, domain yaz, Çalıştır.</p>
+
+      <div class="pa-run-field">
+        <label for="pa-run-script">Script</label>
+        <select id="pa-run-script">
+          <option value="">— Script seç —</option>
+        </select>
+      </div>
+      <p class="pa-run-meta" id="pa-run-meta"></p>
+
+      <div id="pa-run-fields">
+        <p class="pa-run-empty">Önce bir script seçin.</p>
+      </div>
+
+      <div class="pa-run-actions">
+        <button type="button" class="pa-btn pa-btn-primary" id="pa-run-go" disabled>Çalıştır</button>
+        <button type="button" class="pa-btn" id="pa-run-dry" disabled>Dry-run</button>
+      </div>
+
+      <div class="pa-log is-open" id="pa-run-log" style="display:none"></div>
+    </div>
+  </div>
+
+  <div id="pa-tab-builder" class="pa-tab-panel" style="display:none">
   <div class="pa-layout">
     <aside class="pa-side">
       <h2>Bloklar</h2>
@@ -373,6 +444,7 @@
       </div>
     </section>
   </div>
+  </div>
 
 </div>
 
@@ -393,7 +465,17 @@
   var emptyEl = document.getElementById('pa-empty');
   var nameEl = document.getElementById('pa-name');
   var logEl = document.getElementById('pa-log');
-  var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  function csrfToken() {
+    var m = document.querySelector('meta[name="_token"], meta[name="csrf-token"]');
+    if (m && m.content) return m.content;
+    var match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
+    if (match) {
+      try { return decodeURIComponent(match[1]); } catch (e) { return match[1]; }
+    }
+    return '';
+  }
+
+  var runState = { scriptId: '', requirements: [] };
 
   function uid() {
     return 's' + Math.random().toString(36).slice(2, 10);
@@ -401,10 +483,11 @@
 
   function api(path, opts) {
     opts = opts || {};
+    opts.credentials = 'same-origin';
     opts.headers = Object.assign({
       'Accept': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
-      'X-CSRF-TOKEN': csrf
+      'X-CSRF-TOKEN': csrfToken()
     }, opts.headers || {});
     if (opts.body && typeof opts.body !== 'string') {
       opts.headers['Content-Type'] = 'application/json';
@@ -414,9 +497,212 @@
       return r.json().then(function (j) {
         if (!r.ok) throw new Error((j && j.message) || ('HTTP ' + r.status));
         return j;
+      }).catch(function () {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return {};
       });
     });
   }
+
+  /* ——— Top tabs: Çalıştır | Builder ——— */
+  document.querySelectorAll('.pa-top-tab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var tab = btn.getAttribute('data-pa-tab');
+      document.querySelectorAll('.pa-top-tab').forEach(function (b) {
+        b.classList.toggle('is-active', b === btn);
+      });
+      document.getElementById('pa-tab-run').style.display = tab === 'run' ? 'block' : 'none';
+      document.getElementById('pa-tab-builder').style.display = tab === 'builder' ? 'block' : 'none';
+    });
+  });
+
+  function showRunLog(lines) {
+    var box = document.getElementById('pa-run-log');
+    box.style.display = 'block';
+    box.className = 'pa-log is-open';
+    box.innerHTML = (lines || []).map(function (l) {
+      var cls = 'l-' + (l.level || 'info');
+      return '<div class="' + cls + '">' + escapeHtml(String(l.message || '')) + '</div>';
+    }).join('');
+  }
+
+  function renderRunFields(reqs) {
+    var wrap = document.getElementById('pa-run-fields');
+    runState.requirements = reqs || [];
+    var prompt = (reqs || []).filter(function (r) { return r.prompt !== false && !r.auto; });
+    if (!reqs || !reqs.length) {
+      wrap.innerHTML = '<p class="pa-run-empty">Bu script ek alan istemiyor — doğrudan çalıştırabilirsiniz.</p>';
+      return;
+    }
+    if (!prompt.length) {
+      wrap.innerHTML = '<p class="pa-run-empty">Ek alan yok — domain dışında bir şey istemiyor.</p>';
+      return;
+    }
+    wrap.innerHTML = prompt.map(function (r) {
+      var type = r.secret ? 'password' : 'text';
+      var req = r.required ? ' <span class="pa-req">*</span>' : '';
+      var ph = r.key === 'domainName' ? 'ornek.site.com' : '';
+      return '<div class="pa-run-field">' +
+        '<label for="pa-env-' + r.key + '">' + escapeHtml(r.label || r.key) + req + '</label>' +
+        '<input id="pa-env-' + r.key + '" data-env-key="' + escapeHtml(r.key) + '" type="' + type + '" ' +
+        (r.required ? 'required ' : '') + 'autocomplete="off" placeholder="' + escapeHtml(ph) + '">' +
+        '</div>';
+    }).join('');
+  }
+
+  function collectRunEnv() {
+    var env = {};
+    document.querySelectorAll('#pa-run-fields [data-env-key]').forEach(function (inp) {
+      env[inp.getAttribute('data-env-key')] = inp.value;
+    });
+    return env;
+  }
+
+  function fillRunScripts(list) {
+    var sel = document.getElementById('pa-run-script');
+    var cur = sel.value;
+    sel.innerHTML = '<option value="">— Script seç —</option>';
+    (list || []).forEach(function (s) {
+      var opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.name + (s.steps ? ' (' + s.steps + ' adım)' : '');
+      sel.appendChild(opt);
+    });
+    if (cur) sel.value = cur;
+  }
+
+  function loadRunRequirements(id) {
+    runState.scriptId = id || '';
+    var go = document.getElementById('pa-run-go');
+    var dry = document.getElementById('pa-run-dry');
+    var meta = document.getElementById('pa-run-meta');
+    if (!id) {
+      meta.textContent = '';
+      document.getElementById('pa-run-fields').innerHTML = '<p class="pa-run-empty">Önce bir script seçin.</p>';
+      go.disabled = true;
+      dry.disabled = true;
+      return;
+    }
+    meta.textContent = 'Yükleniyor…';
+    api('/api/scripts/' + encodeURIComponent(id) + '/requirements').then(function (res) {
+      meta.textContent = (res.name || id) + ' · ' + (res.steps || 0) + ' adım · ' + (res.requirements || []).length + ' alan';
+      renderRunFields(res.requirements || []);
+      go.disabled = false;
+      dry.disabled = false;
+    }).catch(function (err) {
+      meta.textContent = '';
+      showRunLog([{ level: 'error', message: err.message }]);
+      go.disabled = true;
+      dry.disabled = true;
+    });
+  }
+
+  document.getElementById('pa-run-script').addEventListener('change', function () {
+    loadRunRequirements(this.value);
+  });
+
+  var pollTimer = null;
+  var pollAfter = 0;
+  var pollLines = [];
+
+  function stopPoll() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function renderPoll() {
+    showRunLog(pollLines);
+  }
+
+  function startJobPoll(jobId, resume) {
+    stopPoll();
+    if (!resume) {
+      pollAfter = 0;
+      pollLines = [{ level: 'info', message: 'Job ' + jobId + ' — canlı log…' }];
+      renderPoll();
+    } else {
+      pollAfter = 0;
+      (pollLines || []).forEach(function () { /* full reload each tick via after */ });
+      // On resume, re-fetch from 0 once then continue
+      pollAfter = 0;
+    }
+    document.getElementById('pa-run-go').disabled = true;
+    document.getElementById('pa-run-dry').disabled = true;
+
+    function tick() {
+      api('/api/jobs/' + encodeURIComponent(jobId) + '?after=' + pollAfter).then(function (res) {
+        var job = res.job || {};
+        var added = false;
+        (res.log || []).forEach(function (row) {
+          if (row._n) pollAfter = Math.max(pollAfter, row._n);
+          pollLines.push({ level: row.level || 'info', message: row.message || '' });
+          added = true;
+        });
+        pollLines = pollLines.filter(function (l) { return l._status !== 1; });
+        pollLines.push({
+          level: job.status === 'done' ? 'success' : (job.status === 'error' ? 'error' : 'info'),
+          message: 'Durum: ' + (job.status || '?') + (job.ok === false ? ' (başarısız)' : (job.ok === true ? ' (OK)' : '')),
+          _status: 1
+        });
+        if (added || job.status) renderPoll();
+        if (job.status === 'done' || job.status === 'error') {
+          stopPoll();
+          document.getElementById('pa-run-go').disabled = false;
+          document.getElementById('pa-run-dry').disabled = false;
+        }
+      }).catch(function (err) {
+        pollLines.push({ level: 'error', message: 'Log alınamadı: ' + err.message });
+        renderPoll();
+      });
+    }
+    tick();
+    pollTimer = setInterval(tick, 1500);
+  }
+
+  function doRunPanel(dry) {
+    var id = document.getElementById('pa-run-script').value;
+    if (!id) {
+      showRunLog([{ level: 'error', message: 'Script seçin.' }]);
+      return;
+    }
+    var env = collectRunEnv();
+    var missing = [];
+    (runState.requirements || []).forEach(function (r) {
+      if (!r.prompt || r.auto) return;
+      if (r.required && !String(env[r.key] || '').trim()) missing.push(r.label || r.key);
+    });
+    if (missing.length) {
+      showRunLog([{ level: 'error', message: 'Zorunlu alanlar: ' + missing.join(', ') }]);
+      return;
+    }
+    if (!dry && !confirm('Script gerçek çalışacak. Devam?')) return;
+    showRunLog([{ level: 'info', message: dry ? 'Dry-run…' : 'Başlatılıyor…' }]);
+    if (dry) {
+      api('/api/dry-run', { method: 'POST', body: { script_id: id, env: env } }).then(function (res) {
+        showRunLog(res.log || [{ level: res.ok ? 'success' : 'error', message: res.ok ? 'Tamam' : 'Hata' }]);
+      }).catch(function (err) {
+        showRunLog([{ level: 'error', message: err.message }]);
+      });
+      return;
+    }
+    api('/api/run', {
+      method: 'POST',
+      body: { script_id: id, env: env, async: true }
+    }).then(function (res) {
+      if (res.job_id) {
+        startJobPoll(res.job_id);
+        return;
+      }
+      showRunLog(res.log || [{ level: res.ok ? 'success' : 'error', message: res.ok ? 'Tamam' : 'Hata' }]);
+    }).catch(function (err) {
+      showRunLog([{ level: 'error', message: err.message }]);
+    });
+  }
+
+  document.getElementById('pa-run-go').addEventListener('click', function () { doRunPanel(false); });
+  document.getElementById('pa-run-dry').addEventListener('click', function () { doRunPanel(true); });
 
   function render() {
     nameEl.value = state.name || 'Yeni Script';
@@ -753,6 +1039,7 @@
     var wrap = document.getElementById('pa-scripts-wrap');
     api('/api/scripts').then(function (res) {
       var list = res.scripts || [];
+      fillRunScripts(list);
       if (!list.length) {
         wrap.innerHTML = '<p class="pa-scripts-empty">Henüz kayıtlı script yok. Editörde oluşturup Kaydet.</p>';
         return;
@@ -820,5 +1107,19 @@
 
   render();
   refreshScriptList();
+  // Resume live log if a job is still running (page refresh safe)
+  api('/api/jobs-active').then(function (res) {
+    if (res && res.job && res.job.id && (res.job.status === 'running' || res.job.status === 'queued')) {
+      pollLines = (res.log || []).map(function (row) {
+        if (row._n) pollAfter = Math.max(pollAfter, row._n);
+        return { level: row.level || 'info', message: row.message || '' };
+      });
+      if (!pollLines.length) {
+        pollLines = [{ level: 'info', message: 'Aktif job bulundu: ' + res.job.id }];
+      }
+      renderPoll();
+      startJobPoll(res.job.id, true);
+    }
+  }).catch(function () {});
 })();
 </script>

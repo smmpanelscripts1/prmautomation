@@ -8,16 +8,38 @@ if [[ -z "$DOMAIN" ]]; then
 fi
 DOMAIN=$(echo "$DOMAIN" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 SLUG=$(echo "$DOMAIN" | cut -d. -f1 | tr -c 'a-z0-9' '-' | sed 's/-*$//')
-META="/opt/prm-automation/prm-site-${SLUG}.json"
+if [[ -d /app/storage ]]; then
+  PRM_DATA="/app/storage/app/prm-automation"
+  VOL_ROOT="/peto-volumes"
+  EDGE_DIR="${PETO_EDGE_CONF_DIR:-/peto-edge/conf.d/sites}"
+else
+  PRM_DATA="/opt/prm-automation"
+  VOL_ROOT="/var/lib/pterodactyl/volumes"
+  EDGE_DIR="/etc/nginx/conf.d"
+fi
+META="${PRM_DATA}/prm-site-${SLUG}.json"
 CREATE_PHP="${2:-/tmp/prm-wp-install-create.php}"
 ADMIN_PASS="${FLARUM_ADMIN_PASS:-ChangeMe!Flarum}"
 TITLE="${FLARUM_TITLE:-$DOMAIN}"
+ORIGIN_IP="${ORIGIN_IP:-${PETO_EDGE_UPSTREAM_HOST:-}}"
 ORIGIN_IP="${ORIGIN_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')}"
-ORIGIN_IP="${ORIGIN_IP:-127.0.0.1}"
-echo "TARGET=$DOMAIN slug=$SLUG app=flarum origin=$ORIGIN_IP"
+ORIGIN_IP="${ORIGIN_IP:-host.docker.internal}"
+# Local Peto: browser opens http://127.0.0.1:PORT — Flarum url must match or JS/CSS break
+if [[ -d /app/storage ]]; then
+  SITE_URL_SCHEME="http"
+else
+  SITE_URL_SCHEME="https"
+fi
+echo "TARGET=$DOMAIN slug=$SLUG app=flarum origin=$ORIGIN_IP data=$PRM_DATA"
 
-mkdir -p /opt/prm-automation /var/www/letsencrypt/.well-known/acme-challenge
+mkdir -p "$PRM_DATA" "$EDGE_DIR" /var/www/letsencrypt/.well-known/acme-challenge 2>/dev/null || mkdir -p "$PRM_DATA" "$EDGE_DIR"
 [[ -f "$CREATE_PHP" ]] || { echo "missing create php: $CREATE_PHP"; exit 1; }
+
+# Prefer docker CLI; if missing but sock exists, fail clearly
+if ! command -v docker >/dev/null 2>&1; then
+  echo "docker CLI yok — panel container'a docker.sock + docker-cli gerekli"
+  exit 1
+fi
 
 php "$CREATE_PHP" "$DOMAIN" 0 flarum
 [[ -f "$META" ]] || { echo "meta missing after create"; exit 1; }
@@ -30,8 +52,8 @@ DBUSER=$(php -r "echo json_decode(file_get_contents('$META'),true)['db']['dbUser
 DBPASS=$(php -r "echo json_decode(file_get_contents('$META'),true)['db']['dbPass'];")
 DBHOST_ONLY=$(php -r "\$d=json_decode(file_get_contents('$META'),true)['db']; echo \$d['hostOnly'] ?? explode(':',\$d['dbHost'])[0];")
 DBPORT_ONLY=$(php -r "\$d=json_decode(file_get_contents('$META'),true)['db']; echo \$d['portOnly'] ?? (explode(':',\$d['dbHost'])[1] ?? 3306);")
-VOL="/var/lib/pterodactyl/volumes/${UUID}"
-echo "uuid=$UUID port=$PORT db=$DBNAME@$DBHOST_ONLY:$DBPORT_ONLY"
+VOL="${VOL_ROOT}/${UUID}"
+echo "uuid=$UUID port=$PORT db=$DBNAME@$DBHOST_ONLY:$DBPORT_ONLY vol=$VOL"
 
 for i in $(seq 1 90); do
   CID=$(docker ps -q --filter "name=$SHORT" | head -1 || true)
@@ -74,68 +96,63 @@ if [[ -n "${NGINX_PID:-}" ]]; then
 fi
 
 if [[ ! -f "$VOL/www/config.php" ]]; then
-  python3 - <<PY
-from pathlib import Path
-import json, yaml
-m=json.loads(Path("$META").read_text())
-db=m["db"]
-doc={
-  "debug": False,
-  "offline": False,
-  "baseUrl": f"https://{m['domain']}",
-  "databaseConfiguration": {
-    "driver": "mysql",
-    "host": db.get("hostOnly") or db["dbHost"].split(":")[0],
-    "port": int(db.get("portOnly") or (db["dbHost"].split(":")[1] if ":" in db["dbHost"] else 3306)),
-    "database": db["dbName"],
-    "username": db["dbUser"],
-    "password": db["dbPass"],
-    "prefix": "flarum_",
-  },
-  "adminUser": {
-    "username": "admin",
-    "password": """$ADMIN_PASS""",
-    "email": f"admin@{m['domain']}",
-  },
-  "settings": {"forum_title": """$TITLE"""},
-}
-Path("/tmp/prm-flarum-install.yml").write_text(yaml.safe_dump(doc, default_flow_style=False))
-print("yaml ok")
-PY
-  # fallback without PyYAML
-  if [[ ! -f /tmp/prm-flarum-install.yml ]]; then
-    cat > /tmp/prm-flarum-install.yml <<EOF
-debug: false
-offline: false
-baseUrl: https://${DOMAIN}
-databaseConfiguration:
-  driver: mysql
-  host: ${DBHOST_ONLY}
-  port: ${DBPORT_ONLY}
-  database: ${DBNAME}
-  username: ${DBUSER}
-  password: $(python3 -c "import json; print(json.dumps('$DBPASS'))" 2>/dev/null || echo "'$DBPASS'")
-  prefix: flarum_
-adminUser:
-  username: admin
-  password: $(python3 -c "import json; print(json.dumps('$ADMIN_PASS'))" 2>/dev/null || echo "'$ADMIN_PASS'")
-  email: admin@${DOMAIN}
-settings:
-  forum_title: ${TITLE}
-EOF
+  # Write install.yml with PHP (no PyYAML dependency)
+  php -r '
+    $m = json_decode(file_get_contents($argv[1]), true);
+    $db = $m["db"];
+    $host = $db["hostOnly"] ?? explode(":", $db["dbHost"])[0];
+    $port = (int) ($db["portOnly"] ?? (explode(":", $db["dbHost"])[1] ?? 3306));
+    $esc = static function ($v) {
+      return json_encode((string) $v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    };
+    $yml = "debug: false\n"
+      . "offline: false\n"
+      . "baseUrl: " . $esc(getenv("FLARUM_BASE_URL") ?: ("https://" . $m["domain"])) . "\n"
+      . "databaseConfiguration:\n"
+      . "  driver: mysql\n"
+      . "  host: " . $esc($host) . "\n"
+      . "  port: {$port}\n"
+      . "  database: " . $esc($db["dbName"]) . "\n"
+      . "  username: " . $esc($db["dbUser"]) . "\n"
+      . "  password: " . $esc($db["dbPass"]) . "\n"
+      . "  prefix: flarum_\n"
+      . "adminUser:\n"
+      . "  username: admin\n"
+      . "  password: " . $esc($argv[2]) . "\n"
+      . "  email: " . $esc("admin@" . $m["domain"]) . "\n"
+      . "settings:\n"
+      . "  forum_title: " . $esc($argv[3]) . "\n";
+    // Write into Wings volume (container rootfs may be read-only)
+    file_put_contents($argv[4], $yml);
+    echo "install yml ok path=" . $argv[4] . "\n";
+  ' "$META" "$ADMIN_PASS" "$TITLE" "${VOL}/flarum-install.yml"
+  [[ -f "${VOL}/flarum-install.yml" ]] || { echo "install yml missing"; exit 1; }
+  # After META we know PORT — set local-friendly base URL before install when on Peto panel
+  if [[ -d /app/storage ]]; then
+    export FLARUM_BASE_URL="http://127.0.0.1:${PORT}"
+    php -r '
+      $p=$argv[1]; $url=$argv[2];
+      $yml=file_get_contents($p);
+      $yml=preg_replace("/^baseUrl:.*$/m", "baseUrl: ".json_encode($url, JSON_UNESCAPED_SLASHES), $yml, 1);
+      file_put_contents($p, $yml);
+      echo "baseUrl=$url\n";
+    ' "${VOL}/flarum-install.yml" "http://127.0.0.1:${PORT}"
   fi
-  docker cp /tmp/prm-flarum-install.yml "$CID":/tmp/flarum-install.yml
-  docker exec -w /home/container/www "$CID" php flarum install -f /tmp/flarum-install.yml
+  docker exec -w /home/container/www "$CID" php flarum install -f /home/container/flarum-install.yml
 fi
 
 if [[ -f "$VOL/www/config.php" ]]; then
+  SITE_URL="https://${DOMAIN}"
+  if [[ -d /app/storage ]]; then
+    SITE_URL="http://127.0.0.1:${PORT}"
+  fi
   php -r '
-    $p="/var/lib/pterodactyl/volumes/'"$UUID"'/www/config.php";
+    $p="'"$VOL"'/www/config.php";
     $c=include $p;
     if (is_array($c)) {
-      $c["url"]="https://'"$DOMAIN"'";
+      $c["url"]="'"$SITE_URL"'";
       file_put_contents($p, "<?php return ".var_export($c, true).";\n");
-      echo "config url ok\n";
+      echo "config url ok ".$c["url"]."\n";
     }
   '
   chown 999:999 "$VOL/www/config.php" 2>/dev/null || true
@@ -143,69 +160,32 @@ fi
 
 docker exec "$CID" sh -c 'chmod -R ug+rwX /home/container/www/storage /home/container/www/public/assets 2>/dev/null || true'
 
-CONF="/etc/nginx/conf.d/prm-${SLUG}.conf"
+# Peto edge nginx (Cloudflare terminates SSL) — upstream Wings allocation
+CONF="${EDGE_DIR}/s${SHORT}.conf"
 cat > "$CONF" <<EOF
+# Managed by prmautomation — server=${SHORT} domain=${DOMAIN} upstream=${ORIGIN_IP}:${PORT}
 server {
     listen 80;
-    listen [::]:80;
     server_name ${DOMAIN} www.${DOMAIN};
-    location ^~ /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
-        default_type text/plain;
-    }
+
     location / {
-        proxy_pass http://${ORIGIN_IP}:${PORT};
         proxy_http_version 1.1;
+        proxy_pass http://${ORIGIN_IP}:${PORT};
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 300;
+        proxy_set_header X-Forwarded-Host \$host;
+        proxy_redirect ~^https?://([^:]+):\d+(/.*)?\$ \$scheme://\$1\$2;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_buffering off;
     }
 }
 EOF
-nginx -t && nginx -s reload
-
-if [[ ! -d "/etc/letsencrypt/live/${DOMAIN}" ]]; then
-  certbot certonly --webroot -w /var/www/letsencrypt -d "$DOMAIN" \
-    --non-interactive --agree-tos -m "${CERTBOT_EMAIL:-admin@example.com}" --keep-until-expiring || true
-fi
-
-if [[ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]]; then
-  CERT="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
-  KEY="/etc/letsencrypt/live/${DOMAIN}/privkey.pem"
-  cat > "$CONF" <<EOF
-server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN} www.${DOMAIN};
-    location ^~ /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
-        default_type text/plain;
-    }
-    location / { return 301 https://\$host\$request_uri; }
-}
-server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    server_name ${DOMAIN} www.${DOMAIN};
-    client_max_body_size 64M;
-    ssl_certificate ${CERT};
-    ssl_certificate_key ${KEY};
-    ssl_protocols TLSv1.2 TLSv1.3;
-    location / {
-        proxy_pass http://${ORIGIN_IP}:${PORT};
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 300;
-    }
-}
-EOF
-  nginx -t && nginx -s reload
-fi
+echo "edge conf=$CONF"
+# Reload edge container if reachable
+docker exec peto-edge-1 nginx -s reload 2>/dev/null || docker kill -s HUP peto-edge-1 2>/dev/null || true
 
 echo "INSTALL_OK app=flarum domain=$DOMAIN port=$PORT uuid=$SHORT admin=admin pass=${ADMIN_PASS}"
-curl -skI -H "Host: $DOMAIN" --resolve "${DOMAIN}:443:${ORIGIN_IP}" "https://${DOMAIN}/" | head -15 || true
+curl -sI -H "Host: $DOMAIN" "http://${ORIGIN_IP}:${PORT}/" | head -15 || true

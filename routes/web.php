@@ -10,8 +10,11 @@ if (!is_dir($lib)) {
 }
 require_once $lib . '/BlockCatalog.php';
 require_once $lib . '/ScriptStore.php';
+require_once $lib . '/HostConfig.php';
 require_once $lib . '/Runtime.php';
 require_once $lib . '/Executor.php';
+require_once $lib . '/JobStore.php';
+require_once $lib . '/JobRunner.php';
 
 // Blueprint mounts this file under /extensions/prmautomation
 Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function () {
@@ -20,6 +23,22 @@ Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function ()
             'blocks' => \PrmAutomation\BlockCatalog::blocks(),
             'env' => \PrmAutomation\BlockCatalog::envVars(),
         ]);
+    });
+
+    Route::get('/host', function () {
+        return response()->json(['host' => \PrmAutomation\HostConfig::publicStatus()]);
+    });
+
+    Route::post('/host', function (Request $request) {
+        $status = \PrmAutomation\HostConfig::save([
+            'sshHost' => (string) $request->input('sshHost', ''),
+            'sshUser' => (string) $request->input('sshUser', ''),
+            'sshPass' => (string) $request->input('sshPass', ''),
+            'sshPort' => (string) $request->input('sshPort', '22'),
+            'ip' => (string) $request->input('ip', ''),
+        ]);
+
+        return response()->json(['ok' => true, 'host' => $status]);
     });
 
     Route::get('/scripts', function () {
@@ -32,7 +51,24 @@ Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function ()
             return response()->json(['message' => 'Script bulunamadı.'], 404);
         }
 
-        return response()->json(['script' => $script]);
+        return response()->json([
+            'script' => $script,
+            'requirements' => \PrmAutomation\ScriptStore::requirements($script),
+        ]);
+    });
+
+    Route::get('/scripts/{id}/requirements', function (string $id) {
+        $script = \PrmAutomation\ScriptStore::get($id);
+        if (!$script) {
+            return response()->json(['message' => 'Script bulunamadı.'], 404);
+        }
+
+        return response()->json([
+            'id' => $script['id'] ?? $id,
+            'name' => $script['name'] ?? $id,
+            'steps' => isset($script['steps']) && is_array($script['steps']) ? count($script['steps']) : 0,
+            'requirements' => \PrmAutomation\ScriptStore::requirements($script),
+        ]);
     });
 
     Route::post('/scripts', function (Request $request) {
@@ -61,19 +97,6 @@ Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function ()
     });
 
     Route::post('/dry-run', function (Request $request) {
-        $script = [
-            'name' => (string) $request->input('name', 'Yeni Script'),
-            'steps' => $request->input('steps', []),
-        ];
-        $env = $request->input('env', []);
-        if (!is_array($env)) {
-            $env = [];
-        }
-
-        return response()->json(\PrmAutomation\Executor::dryRun($script, $env));
-    });
-
-    Route::post('/run', function (Request $request) {
         $scriptId = trim((string) $request->input('script_id', ''));
         if ($scriptId !== '') {
             $stored = \PrmAutomation\ScriptStore::get($scriptId);
@@ -91,7 +114,63 @@ Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function ()
         if (!is_array($env)) {
             $env = [];
         }
+        $env = \PrmAutomation\HostConfig::mergeEnv($env);
+
+        return response()->json(\PrmAutomation\Executor::dryRun($script, $env));
+    });
+
+    Route::post('/run', function (Request $request) {
+        if (is_file('/var/run/docker.sock')) {
+            @chmod('/var/run/docker.sock', 0666);
+        }
+        $scriptId = trim((string) $request->input('script_id', ''));
+        if ($scriptId !== '') {
+            $stored = \PrmAutomation\ScriptStore::get($scriptId);
+            if (!$stored) {
+                return response()->json(['message' => 'Script bulunamadı.'], 404);
+            }
+            $script = $stored;
+        } else {
+            $script = [
+                'name' => (string) $request->input('name', 'Yeni Script'),
+                'steps' => $request->input('steps', []),
+            ];
+        }
+        $env = $request->input('env', []);
+        if (!is_array($env)) {
+            $env = [];
+        }
+        $env = \PrmAutomation\HostConfig::mergeEnv($env);
+        $async = filter_var($request->input('async', true), FILTER_VALIDATE_BOOLEAN);
+        if ($async) {
+            return response()->json(\PrmAutomation\JobRunner::start($script, $env));
+        }
 
         return response()->json(\PrmAutomation\Executor::run($script, $env));
+    });
+
+    Route::get('/jobs/{id}', function (string $id, Request $request) {
+        $job = \PrmAutomation\JobStore::get($id);
+        if (!$job) {
+            return response()->json(['message' => 'Job bulunamadı.'], 404);
+        }
+        $after = (int) $request->query('after', 0);
+
+        return response()->json([
+            'job' => $job,
+            'log' => \PrmAutomation\JobStore::logs($id, $after),
+        ]);
+    });
+
+    Route::get('/jobs-active', function () {
+        $job = \PrmAutomation\JobStore::latestActive();
+        if (!$job) {
+            return response()->json(['job' => null, 'log' => []]);
+        }
+
+        return response()->json([
+            'job' => $job,
+            'log' => \PrmAutomation\JobStore::logs((string) $job['id'], 0),
+        ]);
     });
 });

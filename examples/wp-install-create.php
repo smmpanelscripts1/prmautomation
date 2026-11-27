@@ -3,8 +3,9 @@
  * PRM Automation — create Ptero web server for a domain.
  * Usage: php wp-install-create.php domain.tld [port] [wordpress|flarum]
  */
-require '/var/www/pterodactyl/vendor/autoload.php';
-$app = require '/var/www/pterodactyl/bootstrap/app.php';
+$panelRoot = is_file('/app/vendor/autoload.php') ? '/app' : '/var/www/pterodactyl';
+require $panelRoot . '/vendor/autoload.php';
+$app = require $panelRoot . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 use Pterodactyl\Models\Allocation;
@@ -30,8 +31,10 @@ if ($domain === '' || !str_contains($domain, '.')) {
 $slug = preg_replace('/[^a-z0-9]+/', '-', explode('.', $domain)[0]) ?: 'site';
 $prefix = $appType === 'flarum' ? 'FL-' : 'WP-';
 $name = $prefix . strtoupper(substr($slug, 0, 18));
-@mkdir('/opt/prm-automation', 0755, true);
-$metaPath = '/opt/prm-automation/prm-site-' . $slug . '.json';
+$metaDir = is_dir('/app/storage') ? '/app/storage/app/prm-automation' : '/opt/prm-automation';
+@mkdir($metaDir, 0755, true);
+$metaPath = $metaDir . '/prm-site-' . $slug . '.json';
+$volRoot = is_dir('/peto-volumes') ? '/peto-volumes' : '/var/lib/pterodactyl/volumes';
 
 $old = Server::query()->where('description', $domain)->orWhere('name', $name)->get();
 foreach ($old as $s) {
@@ -49,7 +52,7 @@ foreach ($old as $s) {
         $s->delete();
         Allocation::query()->where('id', $aid)->update(['server_id' => null]);
         @exec('docker rm -f $(docker ps -aq --filter name=' . substr($uuid, 0, 8) . ') 2>/dev/null');
-        @exec('rm -rf /var/lib/pterodactyl/volumes/' . escapeshellarg($uuid));
+        @exec('rm -rf ' . escapeshellarg($volRoot . '/' . $uuid));
     }
 }
 

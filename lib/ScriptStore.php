@@ -89,4 +89,79 @@ class ScriptStore
     {
         return preg_replace('/[^a-zA-Z0-9_-]/', '', $id) ?? '';
     }
+
+    /**
+     * Collect $env placeholders used in script step configs.
+     * Host/SSH fields are marked auto — filled from HostConfig, not shown on run form.
+     *
+     * @return list<array{key:string,label:string,secret:bool,required:bool,auto:bool,prompt:bool}>
+     */
+    public static function requirements(array $script): array
+    {
+        $labels = [];
+        foreach (BlockCatalog::envVars() as $ev) {
+            $k = ltrim((string) ($ev['key'] ?? ''), '$');
+            if ($k !== '') {
+                $labels[$k] = (string) ($ev['label'] ?? $k);
+            }
+        }
+
+        $found = [];
+        $walk = static function ($v) use (&$walk, &$found): void {
+            if (is_array($v)) {
+                foreach ($v as $item) {
+                    $walk($item);
+                }
+
+                return;
+            }
+            if (!is_string($v) || $v === '') {
+                return;
+            }
+            if (preg_match_all('/\$([a-zA-Z_][a-zA-Z0-9_]*)/', $v, $m)) {
+                foreach ($m[1] as $key) {
+                    $found[$key] = true;
+                }
+            }
+        };
+        $walk($script['steps'] ?? []);
+
+        $preferred = ['domainName', 'sshHost', 'sshUser', 'sshPass', 'ip', 'ftpUser', 'ftpPass', 'dbHost', 'dbName', 'dbUser', 'dbPass'];
+        $keys = array_keys($found);
+        usort($keys, static function ($a, $b) use ($preferred) {
+            $ia = array_search($a, $preferred, true);
+            $ib = array_search($b, $preferred, true);
+            $ia = $ia === false ? 1000 : $ia;
+            $ib = $ib === false ? 1000 : $ib;
+            if ($ia === $ib) {
+                return strcmp($a, $b);
+            }
+
+            return $ia <=> $ib;
+        });
+
+        if (!class_exists(HostConfig::class, false)) {
+            require_once __DIR__ . '/HostConfig.php';
+        }
+        $autoKeys = HostConfig::AUTO_KEYS;
+        $hostReady = HostConfig::publicStatus()['ready'];
+        $out = [];
+        foreach ($keys as $key) {
+            $secret = (bool) preg_match('/pass|password|secret|token/i', $key);
+            $auto = in_array($key, $autoKeys, true);
+            $prompt = !$auto;
+            // If host not configured yet, still prompt for SSH once via host panel — not per-script fields
+            $out[] = [
+                'key' => $key,
+                'label' => $labels[$key] ?? $key,
+                'secret' => $secret,
+                'required' => $key === 'domainName' || (!$auto && !preg_match('/^(FLARUM_|WP_)/', $key)),
+                'auto' => $auto,
+                'prompt' => $prompt,
+                'hostReady' => $hostReady,
+            ];
+        }
+
+        return $out;
+    }
 }

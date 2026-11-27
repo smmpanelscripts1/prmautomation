@@ -63,11 +63,14 @@ class Executor
     {
         $validation = self::validate($script);
         $rt = new Runtime();
+        if (!empty($env['_jobId']) && is_scalar($env['_jobId'])) {
+            $rt->jobId = (string) $env['_jobId'];
+        }
         $mode = $dry ? 'Dry-run' : 'Run';
         $rt->log('info', "{$mode} başladı: " . ($script['name'] ?? 'script'));
 
         foreach ($env as $k => $v) {
-            if (!is_scalar($v)) {
+            if (!is_scalar($v) || $k === '_jobId') {
                 continue;
             }
             $show = preg_match('/pass|password|secret|token/i', (string) $k) ? '***' : (string) $v;
@@ -137,7 +140,7 @@ class Executor
                 $path = (string) ($cfg['path'] ?? '');
                 $args = trim((string) ($cfg['args'] ?? ''));
                 $cmd = $path . ($args !== '' ? ' ' . $args : '');
-                self::cliCommand($rt, ['command' => $cmd, 'via' => 'ssh']);
+                self::cliCommand($rt, ['command' => $cmd, 'via' => ($rt->local || HostConfig::isLocal()) ? 'local' : 'ssh']);
                 break;
             case 'execute_query':
                 self::executeQuery($rt, $cfg);
@@ -155,6 +158,12 @@ class Executor
 
     protected static function sshConnect(Runtime $rt, array $cfg): void
     {
+        if (HostConfig::isLocal() || in_array(strtolower((string) ($cfg['host'] ?? '')), ['local', 'localhost', '127.0.0.1', ''], true)) {
+            $rt->local = true;
+            $rt->log('success', 'Local mode — bu makinede çalışıyor (SSH yok).');
+
+            return;
+        }
         $host = (string) ($cfg['host'] ?? '');
         $user = (string) ($cfg['user'] ?? '');
         $pass = (string) ($cfg['password'] ?? '');
@@ -222,12 +231,62 @@ class Executor
         if (trim($cmd) === '') {
             throw new \RuntimeException('Komut boş.');
         }
-        if ($via === 'local') {
-            $out = [];
-            $code = 0;
-            exec($cmd . ' 2>&1', $out, $code);
-            $text = implode("\n", $out);
-            $rt->log($code === 0 ? 'info' : 'error', 'local exit=' . $code . "\n" . self::clip($text));
+        if ($rt->local || $via === 'local' || HostConfig::isLocal()) {
+            $rt->log('info', 'local cmd: ' . self::clip($cmd, 500));
+            $descriptors = [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ];
+            $proc = proc_open(['bash', '-lc', $cmd], $descriptors, $pipes);
+            if (!is_resource($proc)) {
+                throw new \RuntimeException('Local komut başlatılamadı.');
+            }
+            fclose($pipes[0]);
+            stream_set_blocking($pipes[1], false);
+            stream_set_blocking($pipes[2], false);
+            $buf = '';
+            $err = '';
+            while (true) {
+                $status = proc_get_status($proc);
+                $chunk = stream_get_contents($pipes[1]);
+                $echunk = stream_get_contents($pipes[2]);
+                if (is_string($chunk) && $chunk !== '') {
+                    $buf .= $chunk;
+                    foreach (preg_split("/\r\n|\n|\r/", rtrim($chunk)) as $line) {
+                        if ($line !== '') {
+                            $rt->log('info', $line);
+                        }
+                    }
+                }
+                if (is_string($echunk) && $echunk !== '') {
+                    $err .= $echunk;
+                    foreach (preg_split("/\r\n|\n|\r/", rtrim($echunk)) as $line) {
+                        if ($line !== '') {
+                            $rt->log('info', $line);
+                        }
+                    }
+                }
+                if (!$status['running']) {
+                    break;
+                }
+                usleep(200000);
+            }
+            $restOut = stream_get_contents($pipes[1]);
+            $restErr = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $code = proc_close($proc);
+            if (!is_int($code) || $code < 0) {
+                $code = (int) ($status['exitcode'] ?? 1);
+            }
+            if (is_string($restOut) && $restOut !== '') {
+                $rt->log('info', self::clip($restOut));
+            }
+            if (is_string($restErr) && $restErr !== '') {
+                $rt->log('info', self::clip($restErr));
+            }
+            $rt->log($code === 0 ? 'info' : 'error', 'local exit=' . $code);
             if ($code !== 0) {
                 throw new \RuntimeException('Local komut exit ' . $code);
             }
@@ -282,7 +341,42 @@ class Executor
         if ($local === '' || $remote === '') {
             throw new \RuntimeException('local/remote path gerekli.');
         }
-        if ($via === 'ssh') {
+        if ($via === 'ssh' || $via === 'local') {
+            if ($rt->local || $via === 'local' || HostConfig::isLocal() || !$rt->sftp) {
+                if ($upload) {
+                    if (!is_file($local)) {
+                        throw new \RuntimeException('Local dosya yok: ' . $local);
+                    }
+                    $data = file_get_contents($local);
+                    if ($data === false) {
+                        throw new \RuntimeException('Local okunamadı: ' . $local);
+                    }
+                    if (preg_match('/\.(sh|bash)$/i', $local) || str_ends_with($remote, '.sh')) {
+                        $data = str_replace(["\r\n", "\r"], "\n", $data);
+                    }
+                    $dir = dirname($remote);
+                    if ($dir !== '' && $dir !== '.' && !is_dir($dir)) {
+                        @mkdir($dir, 0755, true);
+                    }
+                    if (@file_put_contents($remote, $data) === false) {
+                        throw new \RuntimeException('Local kopya başarısız: ' . $remote);
+                    }
+                    if (preg_match('/\.(sh|bash)$/i', $remote)) {
+                        @chmod($remote, 0755);
+                    }
+                    $rt->log('success', "Local copy: {$local} → {$remote}");
+                } else {
+                    if (!is_file($remote)) {
+                        throw new \RuntimeException('Remote/local dosya yok: ' . $remote);
+                    }
+                    if (@copy($remote, $local) === false) {
+                        throw new \RuntimeException('Local indirme başarısız: ' . $local);
+                    }
+                    $rt->log('success', "Local copy: {$remote} → {$local}");
+                }
+
+                return;
+            }
             if (!$rt->sftp) {
                 throw new \RuntimeException('SFTP yok — SSH Connection gerekli.');
             }

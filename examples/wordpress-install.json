@@ -1,0 +1,68 @@
+{
+  "id": "wp-auto-install",
+  "name": "WordPress Otomatik Kurulum",
+  "version": 1,
+  "updated_at": "2026-11-27T17:11:00+00:00",
+  "steps": [
+    {
+      "type": "ssh_connect",
+      "config": {
+        "host": "$sshHost",
+        "user": "$sshUser",
+        "password": "$sshPass",
+        "port": "22"
+      }
+    },
+    {
+      "type": "db_connect",
+      "config": {
+        "host": "$dbHost",
+        "database": "$dbName",
+        "user": "$dbUser",
+        "password": "$dbPass"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "mkdir -p /home/container/www && cd /home/container/www && curl -sS -O https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && chmod +x wp-cli.phar && mv wp-cli.phar /home/container/wp-cli.phar",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "cd /home/container/www && php /home/container/wp-cli.phar core download --force --allow-root --path=/home/container/www",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "cd /home/container/www && php /home/container/wp-cli.phar config create --dbname='$dbName' --dbuser='$dbUser' --dbpass='$dbPass' --dbhost='$dbHost' --skip-check --force --allow-root --path=/home/container/www",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "cd /home/container/www && php /home/container/wp-cli.phar core install --url='https://$domainName' --title='$domainName' --admin_user=admin --admin_password='ChangeMe!WP' --admin_email='admin@$domainName' --skip-email --allow-root --path=/home/container/www",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "cd /home/container/www && php /home/container/wp-cli.phar rewrite structure '/%postname%/' --allow-root --path=/home/container/www && php /home/container/wp-cli.phar option update blogdescription 'Powered by PRM Automation' --allow-root --path=/home/container/www && php /home/container/wp-cli.phar theme activate twentytwentyfour --allow-root --path=/home/container/www",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "ssl_cloudflare",
+      "config": {
+        "domain": "$domainName",
+        "mode": "full"
+      }
+    }
+  ]
+}

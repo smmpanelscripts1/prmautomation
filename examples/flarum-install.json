@@ -1,0 +1,47 @@
+{
+  "id": "flarum-auto-install",
+  "name": "Flarum Otomatik Kurulum",
+  "version": 1,
+  "updated_at": "2026-11-27T17:50:00+00:00",
+  "steps": [
+    {
+      "type": "ssh_connect",
+      "config": {
+        "host": "$sshHost",
+        "user": "$sshUser",
+        "password": "$sshPass",
+        "port": "22"
+      }
+    },
+    {
+      "type": "upload_file",
+      "config": {
+        "local": "/blueprint_extensions/prmautomation/examples/wp-install-create.php",
+        "remote": "/tmp/prm-wp-install-create.php",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "upload_file",
+      "config": {
+        "local": "/blueprint_extensions/prmautomation/examples/flarum-install-helper.sh",
+        "remote": "/tmp/prm-flarum-install-helper.sh",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "cli_command",
+      "config": {
+        "command": "chmod +x /tmp/prm-flarum-install-helper.sh && FLARUM_ADMIN_PASS=\"${FLARUM_ADMIN_PASS:-ChangeMe!Flarum}\" FLARUM_TITLE=\"${FLARUM_TITLE:-$domainName}\" bash /tmp/prm-flarum-install-helper.sh '$domainName' /tmp/prm-wp-install-create.php",
+        "via": "ssh"
+      }
+    },
+    {
+      "type": "ssl_cloudflare",
+      "config": {
+        "domain": "$domainName",
+        "mode": "full_strict"
+      }
+    }
+  ]
+}

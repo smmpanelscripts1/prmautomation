@@ -1,24 +1,11 @@
 # PRM Automation
 
-Blueprint eklentisi: sürükle-bırak ile otomasyon scriptleri oluşturur.
+Drag-and-drop script builder for admin automations (SSH, FTP, DB, CLI, file transfer). Scripts are stored as JSON under the extension data directory.
 
-## Ne işe yarar?
-
-Admin panelinde blokları sürükleyerek akış yazarsın (SSH, FTP, DB, CLI, dosya).
-Örnek: otomatik WordPress veya Flarum kurulumu.
-
-Scriptler JSON olarak saklanır. Dış tetikleme (sipariş, webhook, hosting event) sonraki adımda bağlanacak.
-
-## Bloklar
-
-- **Bağlantı:** SSH, FTP, Database, SSL (Cloudflare)
-- **Komutlar:** CLI, Script çalıştır, SQL query
-- **Dosya:** Upload, Download
-
-## Ortam değişkenleri
-
-Backend tetiklediğinde doldurulur: `$domainName`, `$ftpUser`, `$sshHost`, `$dbName`, …
+Blocks: connection (SSH/FTP/DB/SSL), commands (CLI/script/SQL), files (upload/download). Runtime fills env placeholders such as `$domainName`, `$ftpUser`, `$sshHost`, `$dbName`.
 
 ## Install
 
-Blueprint ile `prmautomation` klasörünü yükle / sync et. Admin → Extensions → PRM Automation.
+```bash
+blueprint -install prmautomation
+```

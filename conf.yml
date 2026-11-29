@@ -3,7 +3,7 @@ info:
   identifier: "prmautomation"
   description: "Sürükle-bırak script builder: SSH/FTP/DB, CLI, dosya işlemleri. WordPress/Flarum gibi otomatik kurulum akışları."
   flags: ""
-  version: "0.2.8"
+  version: "0.2.9"
   target: "beta-2026-08"
   author: "Peto"
   icon: "icon.jpg"

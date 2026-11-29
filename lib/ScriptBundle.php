@@ -242,12 +242,15 @@ class ScriptBundle
             }
             @chmod($dest, preg_match('/\.(sh|bash)$/i', $name) ? 0755 : 0644);
             $publicPath = $publicPrefix . '/' . $name;
+            // Basename keys are exact-match only (see rewriteStepPaths) — never substring-replaced.
             $nameToPublic[$name] = $publicPath;
-            // Also map old path keys from package
             $oldPath = (string) ($asset['path'] ?? '');
             if ($oldPath !== '') {
                 $nameToPublic[$oldPath] = $publicPath;
-                $nameToPublic[basename($oldPath)] = $publicPath;
+                $bn = basename($oldPath);
+                if ($bn !== '' && $bn !== '/' && $bn !== '.') {
+                    $nameToPublic[$bn] = $publicPath;
+                }
             }
             $written[] = $publicPath;
         }
@@ -366,19 +369,37 @@ class ScriptBundle
      */
     public static function rewriteStepPaths(array $steps, array $nameToPublic, string $publicPrefix): array
     {
+        $publicPrefix = rtrim($publicPrefix, '/');
         $replaceInString = static function (string $s) use ($nameToPublic, $publicPrefix): string {
-            // Exact old paths
+            // Bare basenames (no "/"): only when the whole field equals the name.
+            // Substring replace of basenames corrupts paths like:
+            //   /tmp/prm-smm-install-create.php
+            //   /…/examples/smm-install-create.php
+            if (isset($nameToPublic[$s]) && !str_contains($s, '/') && !str_contains($s, '\\')) {
+                return $nameToPublic[$s];
+            }
+
+            // Full-path keys only, longest first
+            $pathMaps = [];
             foreach ($nameToPublic as $from => $to) {
                 if ($from === '' || $from === $to) {
                     continue;
                 }
+                if (!str_contains($from, '/') && !str_contains($from, '\\')) {
+                    continue;
+                }
+                $pathMaps[$from] = $to;
+            }
+            uksort($pathMaps, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+            foreach ($pathMaps as $from => $to) {
                 if (str_contains($s, $from)) {
                     $s = str_replace($from, $to, $s);
                 }
             }
-            // Any …/prmautomation/examples/BASENAME → public prefix
+
+            // Any …/prmautomation/examples/BASENAME → public prefix (idempotent)
             $s = preg_replace_callback(
-                '#(?:/blueprint_extensions/prmautomation/examples|/[^\\s\'"]*/\.blueprint/extensions/prmautomation/examples)/([A-Za-z0-9._-]+)#',
+                '#(?:/blueprint_extensions/prmautomation/examples|/[^\\s\'"]*/\.blueprint/extensions/prmautomation/examples)/+([A-Za-z0-9._-]+)#',
                 static function ($m) use ($publicPrefix, $nameToPublic) {
                     $bn = $m[1];
                     if (isset($nameToPublic[$bn])) {
@@ -389,8 +410,28 @@ class ScriptBundle
                 },
                 $s
             );
+            if (!is_string($s)) {
+                return '';
+            }
 
-            return is_string($s) ? $s : '';
+            // Heal already-broken imports (doubled local / mangled remote)
+            $s = preg_replace(
+                '#' . preg_quote($publicPrefix, '#') . '/+' . preg_quote(ltrim($publicPrefix, '/'), '#') . '/+#',
+                $publicPrefix . '/',
+                $s
+            ) ?? $s;
+            $s = preg_replace(
+                '#/blueprint_extensions/prmautomation/examples/+blueprint_extensions/prmautomation/examples/+#',
+                '/blueprint_extensions/prmautomation/examples/',
+                $s
+            ) ?? $s;
+            $s = preg_replace(
+                '#/tmp/prm-/blueprint_extensions/prmautomation/examples/([A-Za-z0-9._-]+)#',
+                '/tmp/prm-$1',
+                $s
+            ) ?? $s;
+
+            return $s;
         };
 
         $out = [];

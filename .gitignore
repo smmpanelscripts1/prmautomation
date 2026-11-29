@@ -3,3 +3,6 @@
 Thumbs.db
 inspect.php
 data/host.json
+# Local-only install packs (do not publish)
+data/scripts/smm-*.json
+examples/smm-*

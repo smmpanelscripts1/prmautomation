@@ -107,6 +107,7 @@ class HostConfig
     {
         $local = self::isLocal();
         $c = self::get();
+        $priv = self::localPrivOk();
 
         return [
             'mode' => $local ? 'local' : 'ssh',
@@ -117,7 +118,27 @@ class HostConfig
             'ip' => (string) ($c['ip'] ?? self::originIp()),
             'sshPassSet' => $local ? true : trim((string) ($c['sshPass'] ?? '')) !== '',
             'dockerSock' => is_file('/var/run/docker.sock') || is_file('/run/docker.sock'),
+            'localPrivOk' => $priv,
+            'localPrivHint' => $priv ? '' : 'Local kurulum için bir kez root: bash /blueprint_extensions/prmautomation/examples/install-host-privs.sh',
         ];
+    }
+
+    /** www-data can escalate install helpers (sudoers.d/prmautomation). */
+    public static function localPrivOk(): bool
+    {
+        if (!self::isLocal()) {
+            return true;
+        }
+        if (is_file('/etc/sudoers.d/prmautomation')) {
+            return true;
+        }
+        // Peto docker panel often has docker.sock usable without sudoers
+        $sock = is_file('/var/run/docker.sock') || is_file('/run/docker.sock');
+        if ($sock && is_dir('/peto-volumes') && is_dir('/app/storage')) {
+            return true;
+        }
+
+        return false;
     }
 
     public static function mergeEnv(array $env): array

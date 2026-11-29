@@ -10,6 +10,7 @@ if (!is_dir($lib)) {
 }
 require_once $lib . '/BlockCatalog.php';
 require_once $lib . '/ScriptStore.php';
+require_once $lib . '/ScriptBundle.php';
 require_once $lib . '/HostConfig.php';
 require_once $lib . '/Runtime.php';
 require_once $lib . '/Executor.php';
@@ -85,6 +86,112 @@ Route::middleware([AdminAuthenticate::class])->prefix('/api')->group(function ()
         $ok = \PrmAutomation\ScriptStore::delete($id);
 
         return response()->json(['ok' => $ok], $ok ? 200 : 404);
+    });
+
+    Route::get('/scripts/{id}/export', function (string $id, Request $request) {
+        $script = \PrmAutomation\ScriptStore::get($id);
+        if (!$script) {
+            return response()->json(['message' => 'Script bulunamadı.'], 404);
+        }
+        $as = strtolower((string) $request->query('format', 'json'));
+        if ($as === 'zip') {
+            try {
+                $bin = \PrmAutomation\ScriptBundle::exportZip($script);
+            } catch (\Throwable $e) {
+                return response()->json(['message' => $e->getMessage()], 500);
+            }
+            $fname = preg_replace('/[^a-z0-9_-]+/i', '-', (string) ($script['name'] ?? $id)) . '.prm.zip';
+
+            return response($bin, 200, [
+                'Content-Type' => 'application/zip',
+                'Content-Disposition' => 'attachment; filename="' . $fname . '"',
+            ]);
+        }
+
+        return response()->json(\PrmAutomation\ScriptBundle::export($script));
+    });
+
+    Route::post('/scripts/export', function (Request $request) {
+        $scriptId = trim((string) $request->input('id', ''));
+        $script = null;
+        if ($scriptId !== '') {
+            $script = \PrmAutomation\ScriptStore::get($scriptId);
+        }
+        if (!$script) {
+            $script = [
+                'id' => (string) $request->input('id', ''),
+                'name' => (string) $request->input('name', 'Yeni Script'),
+                'steps' => $request->input('steps', []),
+                'version' => (int) $request->input('version', 1),
+            ];
+        }
+        $as = strtolower((string) $request->input('format', $request->query('format', 'json')));
+        if ($as === 'zip') {
+            try {
+                $bin = \PrmAutomation\ScriptBundle::exportZip($script);
+            } catch (\Throwable $e) {
+                return response()->json(['message' => $e->getMessage()], 500);
+            }
+            $fname = preg_replace('/[^a-z0-9_-]+/i', '-', (string) ($script['name'] ?? 'script')) . '.prm.zip';
+
+            return response($bin, 200, [
+                'Content-Type' => 'application/zip',
+                'Content-Disposition' => 'attachment; filename="' . $fname . '"',
+            ]);
+        }
+
+        return response()->json(\PrmAutomation\ScriptBundle::export($script));
+    });
+
+    Route::post('/scripts/import', function (Request $request) {
+        $keepId = filter_var($request->input('keep_id', true), FILTER_VALIDATE_BOOLEAN);
+
+        // Zip upload (multipart)
+        if ($request->hasFile('file')) {
+            $file = $request->file('file');
+            $ext = strtolower((string) $file->getClientOriginalExtension());
+            if ($ext === 'zip' || $file->getMimeType() === 'application/zip') {
+                try {
+                    $bundle = \PrmAutomation\ScriptBundle::bundleFromZipFile($file->getRealPath());
+                    $result = \PrmAutomation\ScriptBundle::import($bundle, $keepId);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['message' => $e->getMessage()], 422);
+                } catch (\Throwable $e) {
+                    return response()->json(['message' => 'Import failed: ' . $e->getMessage()], 500);
+                }
+
+                return response()->json($result);
+            }
+            // .json / .prm.json file upload
+            $raw = file_get_contents($file->getRealPath());
+            $bundle = json_decode((string) $raw, true);
+            if (!is_array($bundle)) {
+                return response()->json(['message' => 'Geçersiz JSON dosyası.'], 422);
+            }
+            try {
+                $result = \PrmAutomation\ScriptBundle::import($bundle, $keepId);
+            } catch (\InvalidArgumentException $e) {
+                return response()->json(['message' => $e->getMessage()], 422);
+            } catch (\Throwable $e) {
+                return response()->json(['message' => 'Import failed: ' . $e->getMessage()], 500);
+            }
+
+            return response()->json($result);
+        }
+
+        $bundle = $request->all();
+        if (isset($bundle['bundle']) && is_array($bundle['bundle'])) {
+            $bundle = $bundle['bundle'];
+        }
+        try {
+            $result = \PrmAutomation\ScriptBundle::import($bundle, $keepId);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => 'Import failed: ' . $e->getMessage()], 500);
+        }
+
+        return response()->json($result);
     });
 
     Route::post('/validate', function (Request $request) {

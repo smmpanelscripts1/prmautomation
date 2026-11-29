@@ -118,7 +118,8 @@ class ScriptStore
             if (!is_string($v) || $v === '') {
                 return;
             }
-            if (preg_match_all('/\$([a-zA-Z_][a-zA-Z0-9_]*)/', $v, $m)) {
+            // Only $camelCase / $domainName style placeholders — ignore shell $HELPER, $PATH, etc.
+            if (preg_match_all('/\$([a-z][a-zA-Z0-9_]*)/', $v, $m)) {
                 foreach ($m[1] as $key) {
                     $found[$key] = true;
                 }

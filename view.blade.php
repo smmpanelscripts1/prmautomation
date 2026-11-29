@@ -340,6 +340,7 @@
     <div class="pa-run-wrap">
       <h2>Script çalıştır</h2>
       <p class="pa-run-lead">Kurulum bu makinede (local) yapılır. Script seç, domain yaz, Çalıştır.</p>
+      <p class="pa-run-meta" id="pa-host-priv-hint" style="display:none;color:#a33"></p>
 
       <div class="pa-run-field">
         <label for="pa-run-script">Script</label>
@@ -390,6 +391,8 @@
         <input type="text" class="pa-title-input" id="pa-name" value="Yeni Script" placeholder="Script adı">
         <button type="button" class="pa-btn" id="pa-new">Yeni</button>
         <button type="button" class="pa-btn" id="pa-export">Export</button>
+        <button type="button" class="pa-btn" id="pa-import">Import</button>
+        <input type="file" id="pa-import-file" accept="application/json,.json,application/zip,.zip,.prm.json,.prm.zip" style="display:none">
         <button type="button" class="pa-btn pa-btn-primary" id="pa-save">Kaydet</button>
         <button type="button" class="pa-btn pa-btn-danger" id="pa-clear">Temizle</button>
       </div>
@@ -585,8 +588,10 @@
     }
     meta.textContent = 'Yükleniyor…';
     api('/api/scripts/' + encodeURIComponent(id) + '/requirements').then(function (res) {
-      meta.textContent = (res.name || id) + ' · ' + (res.steps || 0) + ' adım · ' + (res.requirements || []).length + ' alan';
-      renderRunFields(res.requirements || []);
+      var reqs = res.requirements || [];
+      var promptN = reqs.filter(function (r) { return r.prompt !== false && !r.auto; }).length;
+      meta.textContent = (res.name || id) + ' · ' + (res.steps || 0) + ' adım · ' + promptN + ' alan';
+      renderRunFields(reqs);
       go.disabled = false;
       dry.disabled = false;
     }).catch(function (err) {
@@ -885,18 +890,138 @@
     document.getElementById('pa-editor-hint').textContent = 'Yeni script — blok ekle ve kaydet';
   });
 
-  document.getElementById('pa-export').addEventListener('click', function () {
-    var payload = {
-      id: state.id,
-      name: nameEl.value,
-      steps: state.steps.map(function (s) { return { type: s.type, config: s.config }; })
-    };
-    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  function downloadBlob(blob, filename) {
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = (payload.name || 'script').replace(/\s+/g, '-').toLowerCase() + '.json';
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(a.href);
+  }
+
+  function activeScriptId() {
+    if (state.id) return state.id;
+    var tr = document.querySelector('.pa-scripts-table tbody tr.is-active');
+    return tr ? (tr.getAttribute('data-id') || '') : '';
+  }
+
+  document.getElementById('pa-export').addEventListener('click', function () {
+    var btn = document.getElementById('pa-export');
+    btn.disabled = true;
+    var sid = activeScriptId();
+    if (!sid) {
+      showLog([{ level: 'error', message: 'Export: önce listeden script seç (satıra tıkla veya Aç).' }]);
+      btn.disabled = false;
+      return;
+    }
+    var nameGuess = (nameEl.value || sid || 'script').replace(/\s+/g, '-').toLowerCase();
+    // Always export by saved id so helpers are read from disk (not empty editor state)
+    var url = '/extensions/prmautomation/api/scripts/' + encodeURIComponent(sid) + '/export?format=zip';
+    fetch(url, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/zip, application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-TOKEN': csrfToken()
+      }
+    }).then(function (r) {
+      var ct = (r.headers.get('content-type') || '');
+      if (!r.ok) {
+        return r.json().then(function (j) {
+          throw new Error((j && j.message) || ('HTTP ' + r.status));
+        }).catch(function () { throw new Error('HTTP ' + r.status); });
+      }
+      if (ct.indexOf('zip') !== -1 || ct.indexOf('octet-stream') !== -1) {
+        return r.blob().then(function (blob) {
+          if (blob.size < 64) throw new Error('ZIP boş geldi');
+          downloadBlob(blob, nameGuess + '.prm.zip');
+          showLog([
+            { level: 'success', message: 'Export OK — ' + sid + ' (' + Math.round(blob.size / 1024) + ' KB zip)' },
+            { level: 'info', message: 'Açınca examples/ altında .php / .sh olmalı.' }
+          ]);
+        });
+      }
+      return r.json().then(function (bundle) {
+        var assets = (bundle.assets && bundle.assets.length) ? bundle.assets.length : 0;
+        if (!assets) throw new Error('Asset yok — script helper yolu bulunamadı');
+        downloadBlob(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }), nameGuess + '.prm.json');
+        showLog([{ level: 'success', message: 'Export JSON — ' + assets + ' dosya gömülü' }]);
+      });
+    }).catch(function (err) {
+      showLog([{ level: 'error', message: 'Export: ' + err.message }]);
+    }).finally(function () { btn.disabled = false; });
+  });
+
+  document.getElementById('pa-import').addEventListener('click', function () {
+    document.getElementById('pa-import-file').click();
+  });
+
+  document.getElementById('pa-import-file').addEventListener('change', function () {
+    var file = this.files && this.files[0];
+    this.value = '';
+    if (!file) return;
+    var lower = (file.name || '').toLowerCase();
+    var isZip = lower.endsWith('.zip') || file.type === 'application/zip';
+
+    function applyImport(res) {
+      var s = res.script || {};
+      var lines = [{ level: 'success', message: 'Import OK — ' + (s.name || s.id || 'script') }];
+      (res.assets_written || []).forEach(function (p) {
+        lines.push({ level: 'info', message: 'Dosya yazıldı: ' + p });
+      });
+      (res.warnings || []).forEach(function (w) {
+        lines.push({ level: 'info', message: 'Uyarı: ' + w });
+      });
+      showLog(lines);
+      if (s.id) {
+        state.id = s.id;
+        nameEl.value = s.name || nameEl.value;
+        state.steps = (s.steps || []).map(function (st) {
+          return { id: uid(), type: st.type, config: Object.assign({}, st.config || {}) };
+        });
+        render();
+        highlightActive(s.id);
+      }
+      refreshScriptList(s.id);
+    }
+
+    if (isZip) {
+      var fd = new FormData();
+      fd.append('file', file);
+      fetch('/extensions/prmautomation/api/scripts/import', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-CSRF-TOKEN': csrfToken()
+        },
+        body: fd
+      }).then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error((j && j.message) || ('HTTP ' + r.status));
+          return j;
+        });
+      }).then(applyImport).catch(function (err) {
+        showLog([{ level: 'error', message: 'Import: ' + err.message }]);
+      });
+      return;
+    }
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      var text = String(reader.result || '');
+      var parsed;
+      try { parsed = JSON.parse(text); }
+      catch (e) {
+        showLog([{ level: 'error', message: 'Import: geçersiz JSON' }]);
+        return;
+      }
+      api('/api/scripts/import', { method: 'POST', body: parsed }).then(applyImport).catch(function (err) {
+        showLog([{ level: 'error', message: 'Import: ' + err.message }]);
+      });
+    };
+    reader.readAsText(file);
   });
 
   document.getElementById('pa-validate').addEventListener('click', function () {
@@ -1017,11 +1142,13 @@
   function loadScript(id, intoEditor) {
     return api('/api/scripts/' + encodeURIComponent(id)).then(function (r) {
       var script = r.script;
+      // Always remember selection so Export/Run use the right saved script
+      state.id = script.id;
+      state.name = script.name;
+      nameEl.value = script.name || nameEl.value;
       highlightActive(script.id);
       showPreview(script);
       if (intoEditor) {
-        state.id = script.id;
-        state.name = script.name;
         state.steps = (script.steps || []).map(function (st, idx) {
           return { sid: uid(), type: st.type, config: st.config || {}, open: idx < 3 };
         });
@@ -1107,6 +1234,18 @@
 
   render();
   refreshScriptList();
+  api('/api/host').then(function (res) {
+    var h = (res && res.host) || {};
+    var el = document.getElementById('pa-host-priv-hint');
+    if (!el) return;
+    if (h.mode === 'local' && h.localPrivOk === false && h.localPrivHint) {
+      el.style.display = '';
+      el.textContent = h.localPrivHint;
+    } else {
+      el.style.display = 'none';
+      el.textContent = '';
+    }
+  }).catch(function () {});
   // Resume live log if a job is still running (page refresh safe)
   api('/api/jobs-active').then(function (res) {
     if (res && res.job && res.job.id && (res.job.status === 'running' || res.job.status === 'queued')) {

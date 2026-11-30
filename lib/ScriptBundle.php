@@ -89,9 +89,7 @@ class ScriptBundle
         $zip->addFromString(
             'README.txt',
             "PRM Automation bundle\n"
-            . "1) Target panelde Import ile script.json yükle\n"
-            . "   veya bu zip'i açıp examples/ dosyalarını eklenti examples/ altına kopyala.\n"
-            . "2) Local yetki: bash examples/install-host-privs.sh (root, bir kez)\n"
+            . "Panelde Import ile bu dosyayı yükleyin.\n"
         );
         $zip->close();
         $data = file_get_contents($zipPath);

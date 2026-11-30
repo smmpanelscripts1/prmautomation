@@ -160,7 +160,7 @@ class Executor
     {
         if (HostConfig::isLocal() || in_array(strtolower((string) ($cfg['host'] ?? '')), ['local', 'localhost', '127.0.0.1', ''], true)) {
             $rt->local = true;
-            $rt->log('success', 'Local mode — bu makinede çalışıyor (SSH yok).');
+            $rt->log('success', 'Yerel kurulum başlatıldı.');
 
             return;
         }

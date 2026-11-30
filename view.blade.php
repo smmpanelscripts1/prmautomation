@@ -339,7 +339,7 @@
   <div id="pa-tab-run" class="pa-tab-panel">
     <div class="pa-run-wrap">
       <h2>Script çalıştır</h2>
-      <p class="pa-run-lead">Kurulum bu makinede (local) yapılır. Script seç, domain yaz, Çalıştır.</p>
+      <p class="pa-run-lead">Script seçin, alanları doldurun ve çalıştırın.</p>
       <p class="pa-run-meta" id="pa-host-priv-hint" style="display:none;color:#a33"></p>
 
       <div class="pa-run-field">
@@ -937,7 +937,7 @@
           downloadBlob(blob, nameGuess + '.prm.zip');
           showLog([
             { level: 'success', message: 'Export OK — ' + sid + ' (' + Math.round(blob.size / 1024) + ' KB zip)' },
-            { level: 'info', message: 'Açınca examples/ altında .php / .sh olmalı.' }
+            { level: 'info', message: 'Paket indirildi.' }
           ]);
         });
       }

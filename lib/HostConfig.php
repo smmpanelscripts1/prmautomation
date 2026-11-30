@@ -119,7 +119,7 @@ class HostConfig
             'sshPassSet' => $local ? true : trim((string) ($c['sshPass'] ?? '')) !== '',
             'dockerSock' => is_file('/var/run/docker.sock') || is_file('/run/docker.sock'),
             'localPrivOk' => $priv,
-            'localPrivHint' => $priv ? '' : 'Local kurulum için bir kez root: bash /blueprint_extensions/prmautomation/examples/install-host-privs.sh',
+            'localPrivHint' => $priv ? '' : 'Bu sunucuda kurulum yetkisi henüz verilmedi. Yöneticinize başvurun.',
         ];
     }
 
